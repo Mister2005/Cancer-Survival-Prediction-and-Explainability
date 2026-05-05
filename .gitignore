@@ -1,0 +1,68 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+env/
+venv/
+ENV/
+.venv
+pip-log.txt
+pip-delete-this-directory.txt
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Jupyter
+.ipynb_checkpoints/
+*.ipynb
+
+# Data
+data/raw/**/*.tsv
+data/raw/**/*.csv
+data/raw/**/*.txt
+data/processed/**/*.parquet
+data/processed/**/*.pkl
+data/processed/**/*.csv
+data/external/**/*
+
+# Artifacts
+artifacts/models/**/*.joblib
+artifacts/**/*.pkl
+
+# Outputs
+outputs/**/*.html
+outputs/**/*.png
+outputs/**/*.pdf
+outputs/**/*.csv
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+
+# MLflow
+mlruns/
+.mlflow/
+
+# R
+.Rhistory
+.RData
+.Rproj.user/
+renv/
+R/*.html
+
+# Logs
+*.log
+pipeline_output.txt
+
+# Serialized models (root artifacts)
+artifacts/*.joblib
+
+cancer_survival_prediction_blueprint.md

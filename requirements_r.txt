@@ -1,0 +1,54 @@
+# R Dependencies for the project
+# Install with: install.packages(readLines("requirements_r.txt"))
+
+# Core tidyverse
+tidyverse
+dplyr
+tidyr
+readr
+ggplot2
+stringr
+forcats
+
+# Survival Analysis
+survival
+survminer
+
+# Data Quality
+naniar
+visdat
+
+# Visualization
+plotly
+heatmaply
+pheatmap
+gridExtra
+cowplot
+RColorBrewer
+
+# Statistical Analysis
+corrplot
+ggcorrplot
+
+# Reporting
+rmarkdown
+knitr
+DT
+
+# Dashboard
+shiny
+shinydashboard
+shinycssloaders
+shinyjs
+shinyFeedback
+
+# Interoperability
+reticulate
+
+# Data Processing
+data.table
+
+# Utilities
+glue
+scales
+purrr

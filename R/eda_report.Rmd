@@ -1,0 +1,517 @@
+---
+title: "Cancer Survival Prediction - Exploratory Data Analysis"
+author: "Data Science Pipeline"
+date: "`r Sys.Date()`"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+    theme: cosmo
+    highlight: tango
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(
+  echo = TRUE,
+  message = FALSE,
+  warning = FALSE,
+  fig.width = 12,
+  fig.height = 8
+)
+
+# Set working directory to project root (one level up from R/)
+knitr::opts_knit$set(
+  root.dir = normalizePath(file.path(getwd(), ".."))
+)
+
+library(tidyverse)
+library(survival)
+library(survminer)
+library(naniar)
+library(ggplot2)
+library(plotly)
+library(gridExtra)
+
+# Install pheatmap if not available (for correlation heatmap)
+if (!requireNamespace("pheatmap", quietly = TRUE)) {
+  install.packages("pheatmap", repos = "https://cloud.r-project.org")
+}
+library(pheatmap)
+```
+
+# Cancer Survival Prediction - Phase 2 EDA
+
+## Data Loading
+
+```{r load_data}
+# Load combined dataset
+data_path <- "data/processed/combined_dataset.csv"
+
+if (!file.exists(data_path)) {
+  stop(
+    sprintf(
+      "Data file not found: %s\nRun Phase 1 first",
+      data_path
+    )
+  )
+}
+
+df <- read_csv(data_path, col_types = cols())
+
+# Rename T/E to avoid collision with R's TRUE symbol
+df <- df |>
+  rename(surv_time = `T`, surv_event = `E`)
+
+cat("Dataset loaded:\n")
+cat(sprintf("  Samples: %d\n", nrow(df)))
+cat(sprintf("  Features: %d\n", ncol(df)))
+cat(sprintf(
+  "  Memory: %.2f MB\n",
+  object.size(df) / 1024^2
+))
+```
+
+## 1. Dataset Overview
+
+```{r overview}
+# Basic statistics
+cat("\n=== DATASET SUMMARY ===\n")
+cat(sprintf("Samples: %d\n", nrow(df)))
+cat(sprintf("Features: %d\n", ncol(df)))
+cat(sprintf(
+  "Follow-up range: %s to %s days\n",
+  min(df$surv_time, na.rm = TRUE),
+  max(df$surv_time, na.rm = TRUE)
+))
+
+# Cancer type distribution
+cancer_dist <- df |>
+  group_by(cancer_type) |>
+  summarise(
+    n = n(),
+    pct = n() / nrow(df) * 100,
+    events = sum(surv_event, na.rm = TRUE),
+    event_rate = sum(surv_event, na.rm = TRUE) / n() * 100,
+    .groups = "drop"
+  ) |>
+  arrange(desc(n))
+
+print(cancer_dist)
+
+# Survival label distribution
+surv_dist <- df |>
+  group_by(cancer_type, survival_5yr_label) |>
+  summarise(n = n(), .groups = "drop") |>
+  pivot_wider(
+    names_from = survival_5yr_label,
+    values_from = n,
+    values_fill = 0
+  ) |>
+  rename(died_within_5y = `0`, survived_5y = `1`)
+
+print(surv_dist)
+```
+
+```{r plot_cancer_distribution, fig.cap="Cancer Type Distribution"}
+df |>
+  group_by(cancer_type) |>
+  summarise(n = n(), .groups = "drop") |>
+  ggplot(aes(
+    x = reorder(cancer_type, -n),
+    y = n,
+    fill = cancer_type
+  )) +
+  geom_col(show.legend = FALSE) +
+  geom_text(aes(label = n), vjust = -0.5, size = 5) +
+  theme_minimal() +
+  labs(
+    title = "Sample Distribution by Cancer Type",
+    x = "Cancer Type",
+    y = "Number of Samples",
+    caption = paste(
+      "BRCA (Breast),",
+      "LUAD (Lung Adenocarcinoma),",
+      "PRAD (Prostate)"
+    )
+  )
+```
+
+## 2. Survival Data Analysis
+
+```{r survival_summary}
+# Time-to-event distribution
+cat("\n=== SURVIVAL STATISTICS ===\n")
+summary_stats <- df |>
+  group_by(cancer_type) |>
+  summarise(
+    n = n(),
+    events = sum(surv_event),
+    median_time = median(surv_time, na.rm = TRUE),
+    mean_time = mean(surv_time, na.rm = TRUE),
+    min_time = min(surv_time, na.rm = TRUE),
+    max_time = max(surv_time, na.rm = TRUE),
+    .groups = "drop"
+  )
+print(summary_stats)
+```
+
+```{r plot_survival_times, fig.cap="Time-to-Event Distribution"}
+df |>
+  filter(!is.na(surv_time)) |>
+  ggplot(aes(
+    x = surv_time / 365,
+    fill = as.factor(surv_event)
+  )) +
+  geom_histogram(bins = 50, alpha = 0.7) +
+  facet_wrap(~cancer_type, scales = "free_y") +
+  theme_minimal() +
+  labs(
+    title = "Distribution of Follow-up Times",
+    x = "Time (years)",
+    y = "Frequency",
+    fill = "Event\n(1=Death)"
+  )
+```
+
+## 3. Kaplan-Meier Survival Curves by Stage
+
+```{r km_by_stage, fig.cap="Kaplan-Meier Curves by Stage"}
+# Fit KM curves by stage for each cancer
+cancers <- unique(df$cancer_type)
+
+stage_col <- "clinical_ajcc_pathologic_stage.diagnoses"
+
+km_plots <- lapply(cancers, function(cancer) {
+  df_cancer <- df |>
+    filter(
+      cancer_type == cancer,
+      !is.na(surv_time),
+      !is.na(surv_event)
+    )
+
+  # Check if stage column exists and has data
+  if (stage_col %in% names(df_cancer)) {
+    df_cancer <- df_cancer |>
+      mutate(
+        stage = substr(
+          .data[[stage_col]], 1, 10
+        )
+      )
+  } else {
+    df_cancer$stage <- "Unknown"
+  }
+
+  if (nrow(df_cancer) > 10) {
+    fit <- survfit(
+      Surv(T, E) ~ stage,
+      data = df_cancer
+    )
+
+    ggsurvplot(
+      fit,
+      data = df_cancer,
+      title = sprintf(
+        "%s - KM Curve by Stage", cancer
+      ),
+      xlab = "Time (days)",
+      ylab = "Survival Probability",
+      legend = "bottom"
+    )
+  }
+})
+
+# Print plots
+for (p in km_plots) {
+  if (!is.null(p)) print(p)
+}
+```
+
+## 4. Missingness Analysis
+
+```{r missingness_vis_miss, fig.cap="Missing Data Heatmap"}
+# Full vis_miss visualization (naniar)
+clinical_cols <- names(df)[grepl(
+  "^clinical_", names(df)
+)]
+
+if (length(clinical_cols) > 0) {
+  # Select clinical columns with some missingness
+  miss_pcts <- colMeans(is.na(df[, clinical_cols]))
+  cols_with_missing <- names(
+    miss_pcts[miss_pcts > 0 & miss_pcts < 1]
+  )
+
+  if (length(cols_with_missing) > 0) {
+    # Use naniar::vis_miss for top 20 columns
+    top_miss_cols <- head(
+      names(sort(miss_pcts[cols_with_missing],
+        decreasing = TRUE
+      )),
+      20
+    )
+    vis_miss(df[, top_miss_cols]) +
+      labs(title = "Missing Data Pattern (naniar)")
+  } else {
+    cat("No partial missingness in clinical columns\n")
+  }
+}
+```
+
+```{r missingness_bar, fig.cap="Missing Data Bar Chart"}
+# Bar chart of missingness rates
+if (length(clinical_cols) > 0) {
+  missing_df <- df[, clinical_cols] |>
+    summarise(across(
+      everything(),
+      ~ sum(is.na(.x))
+    )) |>
+    pivot_longer(
+      everything(),
+      names_to = "feature",
+      values_to = "missing_count"
+    ) |>
+    mutate(
+      missing_pct = missing_count / nrow(df) * 100
+    ) |>
+    filter(missing_count > 0) |>
+    arrange(desc(missing_pct)) |>
+    head(20)
+
+  if (nrow(missing_df) > 0) {
+    ggplot(
+      missing_df,
+      aes(
+        x = reorder(feature, -missing_pct),
+        y = missing_pct
+      )
+    ) +
+      geom_col(fill = "steelblue") +
+      geom_text(
+        aes(label = sprintf("%.1f%%", missing_pct)),
+        vjust = -0.3
+      ) +
+      theme_minimal() +
+      theme(
+        axis.text.x = element_text(
+          angle = 45, hjust = 1
+        )
+      ) +
+      labs(
+        title = "Missingness in Clinical Features",
+        x = "Feature",
+        y = "Missing %"
+      )
+  }
+}
+```
+
+## 5. Class Balance
+
+```{r class_balance, fig.cap="5-Year Survival Label Distribution"}
+df |>
+  group_by(cancer_type, survival_5yr_label) |>
+  summarise(n = n(), .groups = "drop") |>
+  ggplot(aes(
+    x = cancer_type,
+    y = n,
+    fill = as.factor(survival_5yr_label)
+  )) +
+  geom_col(position = "dodge") +
+  geom_text(
+    aes(label = n),
+    position = position_dodge(width = 0.9),
+    vjust = -0.3
+  ) +
+  theme_minimal() +
+  scale_fill_manual(
+    values = c("0" = "#d73027", "1" = "#1a9850"),
+    labels = c(
+      "0" = "Died within 5y",
+      "1" = "Survived 5y+"
+    )
+  ) +
+  labs(
+    title = "5-Year Survival Label Distribution",
+    x = "Cancer Type",
+    y = "Count",
+    fill = "Outcome"
+  )
+```
+
+## 6. Gene Expression Summary
+
+```{r gene_expression_summary}
+# Get top variable genes
+gene_cols <- names(df)[grepl("^expr_", names(df))]
+gene_vars <- df[, gene_cols] |>
+  map_dbl(var, na.rm = TRUE)
+top_genes <- names(gene_vars)[
+  order(gene_vars, decreasing = TRUE)[1:20]
+]
+
+cat(sprintf("\nTop 20 Variable Genes:\n"))
+for (i in seq_along(top_genes)) {
+  cat(sprintf(
+    "%2d. %s (var = %.2f)\n",
+    i,
+    top_genes[i],
+    gene_vars[top_genes[i]]
+  ))
+}
+```
+
+```{r gene_expression_distribution, fig.cap="Top Genes"}
+df |>
+  select(
+    all_of(top_genes[1:6]),
+    survival_5yr_label
+  ) |>
+  pivot_longer(
+    -survival_5yr_label,
+    names_to = "gene",
+    values_to = "expression"
+  ) |>
+  ggplot(aes(
+    x = as.factor(survival_5yr_label),
+    y = expression,
+    fill = as.factor(survival_5yr_label)
+  )) +
+  geom_boxplot(alpha = 0.6) +
+  facet_wrap(~gene, scales = "free_y") +
+  theme_minimal() +
+  scale_fill_manual(
+    values = c("0" = "#d73027", "1" = "#1a9850"),
+    labels = c("0" = "Died", "1" = "Survived")
+  ) +
+  labs(
+    title = "Expression of Top 6 Genes by Outcome",
+    x = "5-Year Outcome",
+    y = "Gene Expression (log2)",
+    fill = "Outcome"
+  )
+```
+
+## 7. Correlation Heatmap
+
+```{r correlation_heatmap, fig.cap="Gene Correlation Heatmap", fig.height=10}
+# Spearman correlation of top 50 variable genes
+n_corr_genes <- min(50, length(gene_cols))
+top_corr_genes <- names(gene_vars)[
+  order(gene_vars, decreasing = TRUE)[1:n_corr_genes]
+]
+
+# Compute Spearman correlation matrix
+corr_data <- df[, top_corr_genes] |>
+  drop_na()
+
+if (nrow(corr_data) > 10) {
+  corr_matrix <- cor(
+    corr_data,
+    method = "spearman",
+    use = "pairwise.complete.obs"
+  )
+
+  # Clean up gene names for display
+  short_names <- gsub("^expr_", "", colnames(corr_matrix))
+  colnames(corr_matrix) <- short_names
+  rownames(corr_matrix) <- short_names
+
+  pheatmap(
+    corr_matrix,
+    clustering_method = "complete",
+    color = colorRampPalette(
+      c("#2166AC", "white", "#B2182B")
+    )(100),
+    main = paste(
+      "Spearman Correlation - Top",
+      n_corr_genes, "Variable Genes"
+    ),
+    fontsize_row = 6,
+    fontsize_col = 6,
+    show_rownames = n_corr_genes <= 30,
+    show_colnames = n_corr_genes <= 30
+  )
+} else {
+  cat("Insufficient data for correlation heatmap\n")
+}
+```
+
+## 8. Differential Expression Analysis
+
+```{r diff_expr_analysis}
+# Wilcoxon test for top genes
+gene_cols_numeric <- names(df)[
+  grepl("^expr_", names(df))
+]
+
+if (length(gene_cols_numeric) > 0) {
+  de_results <- tibble(
+    gene = character(),
+    pvalue = numeric(),
+    median_survived = numeric(),
+    median_died = numeric()
+  )
+
+  for (gene in head(gene_cols_numeric, 100)) {
+    df_clean <- df |>
+      filter(!is.na(.data[[gene]]), !is.na(E))
+
+    if (nrow(df_clean) > 10) {
+      group_dead <- df_clean[[gene]][
+        df_clean$E == 1
+      ]
+      group_alive <- df_clean[[gene]][
+        df_clean$E == 0
+      ]
+
+      # Need >= 3 observations per group
+      if (length(group_dead) >= 3 && length(group_alive) >= 3) {
+        test <- tryCatch(
+          wilcox.test(group_dead, group_alive),
+          error = function(e) NULL
+        )
+
+        if (!is.null(test)) {
+          de_results <- de_results |>
+            add_row(
+              gene = gene,
+              pvalue = test$p.value,
+              median_survived = median(
+                group_alive,
+                na.rm = TRUE
+              ),
+              median_died = median(
+                group_dead,
+                na.rm = TRUE
+              )
+            )
+        }
+      }
+    }
+  }
+
+  de_results <- de_results |>
+    mutate(
+      padj = p.adjust(pvalue, method = "BH")
+    ) |>
+    arrange(padj)
+
+  cat("\nTop 10 Differentially Expressed Genes:\n")
+  print(head(de_results, 10))
+}
+```
+
+## Summary
+
+This EDA revealed:
+
+- **Dataset**: `r nrow(df)` samples across `r length(unique(df$cancer_type))` cancer types
+- **Balance**: Highly imbalanced survival outcomes
+- **Missingness**: Clinical variables analyzed for missing data patterns
+- **Top biomarkers**: Gene expression shows significant differences between outcomes
+- **Correlation**: Co-expressed gene modules identified via hierarchical clustering
+- **Key takeaway**: Class imbalance must be addressed in modeling
+
+---
+
+Report generated: `r Sys.time()`

@@ -102,8 +102,8 @@ class CoxSurvivalAnalysis:
                 try:
                     pd.to_numeric(df[col], errors='coerce')
                     clinical_cols.append(col)
-                except:
-                    pass
+                except Exception:
+                    continue
 
         logger.info(f"Selected {len(clinical_cols)} clinical features")
 

@@ -132,6 +132,12 @@ Rscript -e "install.packages(c('tidyverse', 'survival', 'survminer', 'shiny', 's
 # Full pipeline (ingestion, preprocessing, Cox, XGBoost, SHAP, SQL)
 python run_pipeline.py
 
+# Include R phases in the pipeline (EDA + Shiny). The dashboard blocks until you stop it.
+python run_pipeline.py --run-eda --run-dashboard
+
+# Provide a custom Rscript path if not on PATH
+python run_pipeline.py --run-eda --run-dashboard --rscript "C:\Program Files\R\R-4.3.2\bin\Rscript.exe"
+
 # Individual phases
 python src/ingest.py                              # Download TCGA data
 python src/preprocess.py                          # Preprocess features
@@ -144,6 +150,29 @@ python sql/analytics.py                           # Run SQL analytics
 Rscript -e "rmarkdown::render('R/eda_report.Rmd')"            # EDA report
 Rscript R/survival_analysis.R                                  # Survival analysis
 Rscript -e "shiny::runApp('R/shiny_app/')"                     # Launch dashboard
+```
+
+### Run and Test the Dashboard
+
+```bash
+# Launch the Shiny app only
+Rscript -e "shiny::runApp('R/shiny_app/')"
+
+# Render the R EDA report
+Rscript -e "rmarkdown::render('R/eda_report.Rmd')"
+
+# Quick syntax smoke tests
+python -m py_compile run_pipeline.py src/*.py src/models/*.py src/explainability/*.py sql/*.py
+Rscript -e "files <- c('R/shiny_app/app.R','R/shiny_app/modules/tab_explorer.R','R/shiny_app/modules/tab_predictor.R','R/shiny_app/modules/tab_shap.R','R/shiny_app/modules/tab_performance.R','R/survival_analysis.R'); for (f in files) parse(file = f)"
+```
+
+If `Rscript` is not available in your shell, open the project in RStudio and run `shiny::runApp('R/shiny_app/')` from the Console.
+
+To enable model-backed predictions in the Shiny app, set the Python interpreter used by `reticulate`:
+
+```powershell
+$env:PYTHON_EXE = "C:\Path\To\python.exe"
+Rscript -e "shiny::runApp('R/shiny_app/')"
 ```
 
 ---

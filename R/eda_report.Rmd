@@ -203,7 +203,7 @@ km_plots <- lapply(cancers, function(cancer) {
 
   if (nrow(df_cancer) > 10) {
     fit <- survfit(
-      Surv(T, E) ~ stage,
+      Surv(surv_time, surv_event) ~ stage,
       data = df_cancer
     )
 
@@ -454,14 +454,14 @@ if (length(gene_cols_numeric) > 0) {
 
   for (gene in head(gene_cols_numeric, 100)) {
     df_clean <- df |>
-      filter(!is.na(.data[[gene]]), !is.na(E))
+      filter(!is.na(.data[[gene]]), !is.na(surv_event))
 
     if (nrow(df_clean) > 10) {
       group_dead <- df_clean[[gene]][
-        df_clean$E == 1
+        df_clean$surv_event == 1
       ]
       group_alive <- df_clean[[gene]][
-        df_clean$E == 0
+        df_clean$surv_event == 0
       ]
 
       # Need >= 3 observations per group

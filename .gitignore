@@ -66,3 +66,4 @@ pipeline_output.txt
 artifacts/*.joblib
 
 cancer_survival_prediction_blueprint.md
+cancer_survival_advanced_research_blueprint.md

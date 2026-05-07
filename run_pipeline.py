@@ -104,8 +104,10 @@ def main(argv: list[str] | None = None):
         (3, 'src/preprocess.py', 'Data Preprocessing'),
         (4, 'src/models/cox_model.py', 'Cox Proportional Hazards Model'),
         (5, 'src/models/xgboost_model.py', 'XGBoost Classification Model'),
-        (6, 'src/explainability/shap_analysis.py', 'SHAP Explainability'),
-        (8, 'sql/analytics.py', 'SQL Analytics'),
+        (6, 'src/models/causal_model.py', 'Causal ML Modeling'),
+        (8, 'src/explainability/shap_analysis.py', 'SHAP Explainability'),
+        (9, 'src/explainability/counterfactuals.py', 'Counterfactual Explanations'),
+        (10, 'sql/analytics.py', 'SQL Analytics'),
     ]
 
     completed = []

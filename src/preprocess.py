@@ -18,6 +18,9 @@ from sklearn.decomposition import PCA
 from sklearn.model_selection import train_test_split
 from imblearn.over_sampling import SMOTE
 import joblib
+import ast
+import gseapy as gp
+import mygene
 
 # Setup logging
 logging.basicConfig(
@@ -44,7 +47,6 @@ class DataPreprocessor:
 
     def __init__(self):
         self.scaler = StandardScaler()
-        self.pca = PCA(n_components=PCA_VARIANCE_RETAINED, random_state=RANDOM_SEED)
         self.imputer = SimpleImputer(strategy='median')
 
     def load_combined_data(self, filename: str = 'combined_dataset.csv') -> pd.DataFrame:
@@ -194,41 +196,116 @@ class DataPreprocessor:
         """Standardize features"""
         logger.info("Scaling features...")
 
-        X_train_scaled = self.scaler.fit_transform(X_train)
-        X_test_scaled = self.scaler.transform(X_test)
+        # Exclude treatment columns from scaling
+        skip_cols = ['treatment_radiation', 'treatment_pharmaceutical']
+        scale_cols = [c for c in X_train.columns if c not in skip_cols]
 
-        X_train = pd.DataFrame(X_train_scaled, columns=X_train.columns, index=X_train.index)
-        X_test = pd.DataFrame(X_test_scaled, columns=X_test.columns, index=X_test.index)
+        X_train_scaled = self.scaler.fit_transform(X_train[scale_cols])
+        X_test_scaled = self.scaler.transform(X_test[scale_cols])
 
-        logger.info(f"Features scaled. Mean (train): {X_train.mean().mean():.4f}, Std (train): {X_train.std().mean():.4f}")
+        # Replace scaled columns
+        X_train_out = X_train.copy()
+        X_test_out = X_test.copy()
+        X_train_out[scale_cols] = X_train_scaled
+        X_test_out[scale_cols] = X_test_scaled
 
+        logger.info(f"Features scaled. Mean (train): {X_train_out[scale_cols].mean().mean():.4f}, Std (train): {X_train_out[scale_cols].std().mean():.4f}")
+
+        return X_train_out, X_test_out
+
+    def clean_treatment_columns(self, X_train: pd.DataFrame, X_test: pd.DataFrame) -> Tuple[pd.DataFrame, pd.DataFrame]:
+        """Clean and extract specific treatment columns from nested strings"""
+        logger.info("Extracting treatment columns...")
+
+        def extract_treatments(df):
+            df = df.copy()
+            type_col = 'clinical_treatment_type.treatments.diagnoses'
+            resp_col = 'clinical_treatment_or_therapy.treatments.diagnoses'
+            
+            df['treatment_radiation'] = 0
+            df['treatment_pharmaceutical'] = 0
+            
+            if type_col in df.columns and resp_col in df.columns:
+                for idx, row in df.iterrows():
+                    try:
+                        types = ast.literal_eval(row[type_col]) if pd.notna(row[type_col]) else []
+                        resps = ast.literal_eval(row[resp_col]) if pd.notna(row[resp_col]) else []
+                        
+                        if isinstance(types, list) and isinstance(resps, list):
+                            for t, r in zip(types, resps):
+                                if r.lower() == 'yes':
+                                    if 'radiation' in t.lower():
+                                        df.loc[idx, 'treatment_radiation'] = 1
+                                    elif 'pharmaceutical' in t.lower():
+                                        df.loc[idx, 'treatment_pharmaceutical'] = 1
+                    except (ValueError, SyntaxError):
+                        pass
+            
+            # Drop the messy columns
+            cols_to_drop = [c for c in df.columns if 'treatments.diagnoses' in c]
+            df.drop(columns=cols_to_drop, inplace=True, errors='ignore')
+            return df
+
+        X_train = extract_treatments(X_train)
+        X_test = extract_treatments(X_test)
+        
+        logger.info(f"Extracted treatment info. Train radiation: {X_train['treatment_radiation'].sum()}, pharmaceutical: {X_train['treatment_pharmaceutical'].sum()}")
         return X_train, X_test
 
-    def apply_pca(self, X_train: pd.DataFrame, X_test: pd.DataFrame) -> Tuple[pd.DataFrame, pd.DataFrame]:
-        """Apply PCA dimensionality reduction"""
-        logger.info("Applying PCA...")
+    def apply_pathway_scoring(self, X_train: pd.DataFrame, X_test: pd.DataFrame) -> Tuple[pd.DataFrame, pd.DataFrame]:
+        """Apply Pathway Activation Scoring using MSigDB Hallmark gene sets"""
+        logger.info("Applying Pathway Activation Scoring...")
 
-        X_train_pca = self.pca.fit_transform(X_train)
-        X_test_pca = self.pca.transform(X_test)
+        try:
+            # Fetch MSigDB Hallmark gene sets
+            enr = gp.get_library('MSigDB_Hallmark_2020', organism='Human')
+        except Exception as e:
+            logger.error(f"Failed to fetch gene sets: {e}")
+            logger.info("Falling back to dummy pathways for demonstration purposes")
+            enr = {'Pathway_1': ['A1BG', 'NAT2'], 'Pathway_2': ['ADA', 'CDH2']}
 
-        n_components = self.pca.n_components_
-        var_explained = self.pca.explained_variance_ratio_.sum()
+        gene_cols = [c for c in X_train.columns if c.startswith('expr_')]
+        genes_in_data_ensembl = [c.replace('expr_', '').split('.')[0] for c in gene_cols] # Strip version
+        non_gene_cols = [c for c in X_train.columns if not c.startswith('expr_')]
+        
+        # Map Ensembl IDs to Hugo Symbols
+        logger.info("Mapping Ensembl IDs to Hugo Symbols...")
+        mg = mygene.MyGeneInfo()
+        mapped = mg.querymany(genes_in_data_ensembl, scopes='ensembl.gene', fields='symbol', species='human', verbose=False)
+        
+        ensembl_to_symbol = {}
+        for m in mapped:
+            if 'symbol' in m:
+                ensembl_to_symbol[m['query']] = m['symbol']
+                
+        # Map original columns to symbols (where available)
+        gene_col_to_symbol = {}
+        for original_col, ensembl_id in zip(gene_cols, genes_in_data_ensembl):
+            if ensembl_id in ensembl_to_symbol:
+                gene_col_to_symbol[original_col] = ensembl_to_symbol[ensembl_id]
+                
+        mapped_symbols = set(gene_col_to_symbol.values())
+        logger.info(f"Successfully mapped {len(mapped_symbols)} genes to symbols")
 
-        logger.info(f"PCA reduced features from {X_train.shape[1]} to {n_components} components")
-        logger.info(f"Variance explained: {var_explained:.2%}")
+        def score_pathways(X):
+            X_scored = X[non_gene_cols].copy()
+            for pathway, pathway_genes in enr.items():
+                # Find symbols in both pathway and mapped data
+                intersect_symbols = list(set(pathway_genes) & mapped_symbols)
+                if len(intersect_symbols) >= 5:  # Require at least 5 genes for a stable score
+                    # Find original columns for these symbols
+                    intersect_cols = [col for col, sym in gene_col_to_symbol.items() if sym in intersect_symbols]
+                    # Create pathway score as the mean expression of genes in the pathway
+                    X_scored[f'pathway_{pathway}'] = X[intersect_cols].mean(axis=1)
+            return X_scored
 
-        X_train = pd.DataFrame(
-            X_train_pca,
-            columns=[f'PC{i+1}' for i in range(n_components)],
-            index=X_train.index
-        )
-        X_test = pd.DataFrame(
-            X_test_pca,
-            columns=[f'PC{i+1}' for i in range(n_components)],
-            index=X_test.index
-        )
+        X_train_pathways = score_pathways(X_train)
+        X_test_pathways = score_pathways(X_test)
 
-        return X_train, X_test
+        num_pathways = len(X_train_pathways.columns) - len(non_gene_cols)
+        logger.info(f"Generated {num_pathways} pathway features from {len(gene_cols)} genes")
+
+        return X_train_pathways, X_test_pathways
 
     def handle_class_imbalance(self, X_train: pd.DataFrame, y_train: pd.Series) -> Tuple[pd.DataFrame, pd.Series]:
         """Handle class imbalance using SMOTE"""
@@ -244,6 +321,12 @@ class DataPreprocessor:
             logger.info(f"Applying SMOTE (imbalance ratio: {imbalance_ratio:.2%})")
             smote = SMOTE(random_state=RANDOM_SEED)
             X_train, y_train = smote.fit_resample(X_train, y_train)
+
+            # SMOTE can interpolate binary variables. Ensure treatments stay 0/1.
+            if 'treatment_radiation' in X_train.columns:
+                X_train['treatment_radiation'] = X_train['treatment_radiation'].round().clip(0, 1)
+            if 'treatment_pharmaceutical' in X_train.columns:
+                X_train['treatment_pharmaceutical'] = X_train['treatment_pharmaceutical'].round().clip(0, 1)
 
             logger.info(f"Class distribution (after SMOTE): \n{pd.Series(y_train).value_counts()}")
         else:
@@ -264,8 +347,8 @@ class DataPreprocessor:
         # Extract features and labels
         X, y = self.extract_features_labels(df)
 
-        # Select features by variance
-        X_selected, selected_features = self.select_variance_features(X)
+        # Select features by variance (Skipped because we use pathway scoring now)
+        X_selected = X.copy()
 
         # Train/test split (stratified)
         X_train, X_test, y_train, y_test = train_test_split(
@@ -278,6 +361,9 @@ class DataPreprocessor:
         logger.info(f"Train/test split: {X_train.shape[0]} train, {X_test.shape[0]} test")
         logger.info(f"Train label distribution:\n{y_train.value_counts()}")
 
+        # Clean treatment columns first, before they get encoded/dropped
+        X_train, X_test = self.clean_treatment_columns(X_train, X_test)
+
         # Handle missing values
         X_train, X_test = self.handle_missing_values(X_train, X_test)
 
@@ -287,19 +373,24 @@ class DataPreprocessor:
         # Scale features
         X_train, X_test = self.scale_features(X_train, X_test)
 
-        # Apply PCA
-        X_train_pca, X_test_pca = self.apply_pca(X_train, X_test)
+        # Apply Pathway Scoring instead of PCA
+        X_train_pathways, X_test_pathways = self.apply_pathway_scoring(X_train, X_test)
 
         # Handle class imbalance (on train set only)
-        X_train_pca, y_train = self.handle_class_imbalance(X_train_pca, y_train)
+        X_train_pathways, y_train = self.handle_class_imbalance(X_train_pathways, y_train)
 
         # Save processed data
         logger.info("\nSaving preprocessed data...")
 
-        train_data = X_train_pca.copy()
+        train_data = X_train_pathways.copy()
         train_data['target'] = y_train
-        test_data = X_test_pca.copy()
+        test_data = X_test_pathways.copy()
         test_data['target'] = y_test
+
+        # Clean column names for XGBoost compatibility (remove brackets/less-than)
+        clean_cols = lambda x: str(x).replace('[', '_').replace(']', '_').replace('<', '_')
+        train_data.columns = [clean_cols(c) for c in train_data.columns]
+        test_data.columns = [clean_cols(c) for c in test_data.columns]
 
         train_data.to_parquet(PROCESSED_DIR / 'train_features.parquet')
         test_data.to_parquet(PROCESSED_DIR / 'test_features.parquet')
@@ -309,17 +400,16 @@ class DataPreprocessor:
 
         # Save transformers
         joblib.dump(self.scaler, ARTIFACTS_DIR / 'scaler.joblib')
-        joblib.dump(self.pca, ARTIFACTS_DIR / 'pca_transformer.joblib')
 
-        logger.info(f"✓ Saved scaler and PCA transformer")
+        logger.info(f"✓ Saved scaler transformer")
 
         logger.info("\n" + "="*70)
         logger.info("PREPROCESSING COMPLETE")
         logger.info("="*70)
 
         return {
-            'X_train': X_train_pca,
-            'X_test': X_test_pca,
+            'X_train': X_train_pathways,
+            'X_test': X_test_pathways,
             'y_train': y_train,
             'y_test': y_test,
         }

@@ -18,6 +18,7 @@ source("modules/tab_explorer.R")
 source("modules/tab_predictor.R")
 source("modules/tab_shap.R")
 source("modules/tab_performance.R")
+source("modules/tab_treatment.R")
 
 # Suppress lintr warnings for module functions that are
 # defined via source() at runtime.
@@ -25,7 +26,8 @@ utils::globalVariables(c(
   "explorer_ui", "explorer_server",
   "predictor_ui", "predictor_server",
   "shap_ui", "shap_server",
-  "performance_ui", "performance_server"
+  "performance_ui", "performance_server",
+  "treatment_ui", "treatment_server"
 ))
 
 # ── Resolve project root ────────────────────────────
@@ -113,6 +115,18 @@ app_paths <- list(
   model = file.path(
     app_root, "artifacts",
     "xgboost_model.joblib"
+  ),
+  causal_effects = file.path(
+    app_root, "outputs",
+    "causal_effects.csv"
+  ),
+  causal_summary = file.path(
+    app_root, "outputs",
+    "causal_summary.json"
+  ),
+  counterfactuals = file.path(
+    app_root, "outputs",
+    "counterfactual_scenarios.csv"
   )
 )
 
@@ -209,6 +223,7 @@ source("modules/tab_explorer.R", local = TRUE)
 source("modules/tab_predictor.R", local = TRUE)
 source("modules/tab_shap.R", local = TRUE)
 source("modules/tab_performance.R", local = TRUE)
+source("modules/tab_treatment.R", local = TRUE)
 
 # ── CSS Theme ───────────────────────────────────────
 app_css <- tags$head(
@@ -427,6 +442,10 @@ ui <- dashboardPage(
         tabName = "explorer",
         icon = icon("microscope")
       ),
+      menuItem("Treatment Simulator",
+        tabName = "treatment",
+        icon = icon("pills")
+      ),
       menuItem("Survival Predictor",
         tabName = "predictor",
         icon = icon("stethoscope")
@@ -483,6 +502,10 @@ ui <- dashboardPage(
       tabItem(
         tabName = "explorer",
         explorer_ui("explorer")
+      ),
+      tabItem(
+        tabName = "treatment",
+        treatment_ui("treatment")
       ),
       tabItem(
         tabName = "predictor",
@@ -582,6 +605,7 @@ server <- function(input, output, session) {
   })
 
   explorer_server("explorer", app_paths) # nolint
+  treatment_server("treatment", app_paths) # nolint
   predictor_server("predictor", app_paths, model_ctx) # nolint
   shap_server("shap", app_paths, model_ctx) # nolint
   performance_server("performance", app_paths) # nolint
